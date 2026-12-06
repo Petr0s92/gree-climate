@@ -7,13 +7,13 @@ import logging
 from typing import override
 
 from homeassistant.components.sensor import (
+    RestoreSensor,
     SensorDeviceClass,
-    SensorEntity,
     SensorEntityDescription,
+    SensorExtraStoredData,
     SensorStateClass,
 )
 from homeassistant.const import (
-    ATTR_UNIT_OF_MEASUREMENT,
     PERCENTAGE,
     EntityCategory,
     UnitOfEnergy,
@@ -22,7 +22,6 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.typing import StateType
 
 from .aiogree.device import GreeDevice
@@ -191,8 +190,11 @@ async def async_setup_entry(
     async_add_entities(entities)
 
 
-class GreeSensor(GreeEntity, SensorEntity, RestoreEntity):  # pyright: ignore[reportIncompatibleVariableOverride]
-    """A Gree Sensor."""
+class GreeSensor(GreeEntity, RestoreSensor):  # pyright: ignore[reportIncompatibleVariableOverride]
+    """A Gree Sensor.
+
+    Only a sensor with restore_state on stores and restores its value.
+    """
 
     entity_description: GreeSensorDescription
 
@@ -225,6 +227,14 @@ class GreeSensor(GreeEntity, SensorEntity, RestoreEntity):  # pyright: ignore[re
             return self._attr_native_value
         return self.entity_description.value_func(self.device)
 
+    @property
+    @override
+    def extra_restore_state_data(self) -> SensorExtraStoredData | None:  # type: ignore[override]
+        """Store the native value and unit, only for a restored sensor."""
+        if not self.restore_state:
+            return None
+        return super().extra_restore_state_data
+
     def _take_reported_value(self) -> None:
         """Keep the value of the device as the last known value, when it has one."""
         value = self.entity_description.value_func(self.device)
@@ -246,26 +256,18 @@ class GreeSensor(GreeEntity, SensorEntity, RestoreEntity):  # pyright: ignore[re
         if not self.restore_state:
             return
 
-        # Restore the last HA state. The state is in the unit the user chose
-        # for the entity, so it is only taken when that is the native unit.
-        last_state = await self.async_get_last_state()
+        # Restore the stored native value, which does not depend on the unit
+        # the user chose to show the entity in.
+        last_data = await self.async_get_last_sensor_data()
         if (
-            last_state is not None
-            and last_state.state not in (None, "unknown", "unavailable")
-            and last_state.attributes.get(ATTR_UNIT_OF_MEASUREMENT)
-            == self.native_unit_of_measurement
+            last_data is not None
+            and last_data.native_value is not None
+            and last_data.native_unit_of_measurement == self.native_unit_of_measurement
         ):
             _LOGGER.debug(
-                "Restoring state for %s: %s", self.unique_id, last_state.state
+                "Restoring state for %s: %s", self.unique_id, last_data.native_value
             )
-            try:
-                self._attr_native_value = float(last_state.state)
-            except ValueError as err:
-                _LOGGER.error(
-                    "Failed to restore state for %s: %s",
-                    self.entity_id,
-                    repr(err),
-                )
+            self._attr_native_value = last_data.native_value
 
         # What the device already reported wins over the restored value.
         self._take_reported_value()

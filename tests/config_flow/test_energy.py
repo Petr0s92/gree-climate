@@ -11,6 +11,7 @@ pushes arrive, and not over UDP.
 from custom_components.gree_custom.aiogree.api import GreeProp
 from custom_components.gree_custom.const import DOMAIN, GATTR_ENERGY
 from custom_components.gree_custom.coordinator import GreeCoordinator
+from custom_components.gree_custom.sensor import GreeSensor
 from homeassistant.components.sensor import SensorDeviceClass, SensorStateClass
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfEnergy
@@ -202,10 +203,10 @@ async def test_a_unit_with_elcen_only_creates_sensor_and_accepts_push(
     assert after_missing.state == "291.2"
 
 
-async def test_a_state_in_another_unit_is_not_restored(
+async def test_a_sensor_shown_in_another_unit_is_restored(
     hass: HomeAssistant, gree: GreeEnv
 ) -> None:
-    """The restored state is in the unit of the user, so only kWh is taken back."""
+    """The native value is stored, so a sensor shown in Wh restores correctly."""
     unit = gree.devices[MAC_B]
     unit.values[GreeProp.SENSOR_ENERGY_ENABLED.value] = 1
     unit.unsupported_props.add(GreeProp.SENSOR_ENERGY_TOTAL.value)
@@ -232,14 +233,14 @@ async def test_a_state_in_another_unit_is_not_restored(
     assert in_wh is not None
     assert float(in_wh.state) == 290800
 
-    # A reload must not read 290800 back as kWh. Without a push the sensor
-    # is unknown, and the next push sets it again.
+    # A reload must not read 290800 back as kWh: the stored native value is
+    # 290.8 kWh, shown as 290800 Wh again.
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
 
     restored = hass.states.get(entity_id)
     assert restored is not None
-    assert restored.state == "unknown"
+    assert float(restored.state) == 290800
 
     push = {GreeProp.SENSOR_ENERGY_TOTAL.value: "2912"}
     reloaded_coordinator = coordinator_of(entry)
@@ -250,3 +251,29 @@ async def test_a_state_in_another_unit_is_not_restored(
     after_push = hass.states.get(entity_id)
     assert after_push is not None
     assert float(after_push.state) == 291200
+
+
+async def test_only_the_energy_sensor_stores_restore_data(
+    hass: HomeAssistant, gree: GreeEnv
+) -> None:
+    """The other sensors are not restored and store no extra restore data."""
+    unit = gree.devices[MAC_A]
+    unit.values[GreeProp.SENSOR_ENERGY_TOTAL.value] = 2908
+    host = await gree.start_udp(unit)
+    await add_entry(hass, ["local"], [MAC_A], [host])
+
+    sensors = [
+        entity
+        for entity in hass.data["domain_entities"]["sensor"].values()
+        if isinstance(entity, GreeSensor)
+    ]
+    assert len(sensors) > 1
+
+    for sensor in sensors:
+        data = sensor.extra_restore_state_data
+        if sensor.entity_description.key == GATTR_ENERGY:
+            assert data is not None
+            assert data.as_dict()["native_value"] == 290.8
+            assert data.native_unit_of_measurement == UnitOfEnergy.KILO_WATT_HOUR
+        else:
+            assert data is None
